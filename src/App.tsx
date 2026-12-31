@@ -2,7 +2,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider } from './contexts/AuthContext';
 import { ProtectedRoute } from './components/layout/ProtectedRoute';
 import { LoginPage } from './pages/auth/LoginPage';
-import { CmsPlaceholderPage } from './pages/cms/CmsPlaceholderPage';
+import { CmsPage } from './pages/cms/CmsPage';
 import { AdminPlaceholderPage } from './pages/admin/AdminPlaceholderPage';
 import { TodayPlaceholderPage } from './pages/reader/TodayPlaceholderPage';
 import { ArchivePlaceholderPage } from './pages/reader/ArchivePlaceholderPage';
@@ -28,7 +28,7 @@ export function App() {
               />
             }
           >
-            <Route path="/cms" element={<CmsPlaceholderPage />} />
+            <Route path="/cms" element={<CmsPage />} />
           </Route>
 
           {/* Management & Ad Finance Dashboard (manager, super_admin only) */}
