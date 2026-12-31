@@ -544,8 +544,8 @@ export function AdminPage() {
 
             {filteredContracts.length === 0 ? (
               <div className="py-12 text-center border border-dashed border-rule bg-parchment/40 space-y-3">
-                <p className="text-sm font-bold text-ink">
-                  ကြော်ငြာစာချုပ် မတွေ့ရှိပါ
+                <p className="text-sm font-bold font-ui text-ink">
+                 ကြော်ငြာစာချုပ် မတွေ့ရှိပါ
                 </p>
                 <p className="text-xs font-ui text-ink-muted">
                   စာချုပ်အသစ် ဖွင့်ပြီး စာစောင် Credit သတ်မှတ်လိုက်သည်နှင့် CMS
