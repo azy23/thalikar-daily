@@ -25,11 +25,22 @@ interface AiWritePayload {
   suggested_image_prompt: string;
 }
 
+interface OpenRouterContentPart {
+  type?: string;
+  text?: string;
+}
+
+interface OpenRouterMessage {
+  content?: string | OpenRouterContentPart[] | null;
+  reasoning?: string | null;
+  reasoning_content?: string | null;
+}
+
 interface OpenRouterResponse {
+  model?: string;
   choices?: Array<{
-    message?: {
-      content?: string | null;
-    };
+    finish_reason?: string | null;
+    message?: OpenRouterMessage;
   }>;
   error?: {
     message?: string;
@@ -155,7 +166,30 @@ function isValidAction(value: string): value is AiWriteAction {
   );
 }
 
-function extractJsonObject(raw: string): AiWritePayload {
+function extractMessageText(message?: OpenRouterMessage): string {
+  if (!message) return '';
+  const raw = message.content;
+  if (typeof raw === 'string') return raw.trim();
+  if (Array.isArray(raw)) {
+    return raw
+      .map((part) => (typeof part?.text === 'string' ? part.text : ''))
+      .join('')
+      .trim();
+  }
+  return '';
+}
+
+function hasAnyContent(payload: AiWritePayload): boolean {
+  return Boolean(
+    payload.headline ||
+      payload.subheadline ||
+      payload.body ||
+      payload.image_caption ||
+      payload.suggested_image_prompt,
+  );
+}
+
+function tryParseStrictJson(raw: string): AiWritePayload | null {
   const cleaned = raw
     .replace(/```json\s*/gi, '')
     .replace(/```\s*/g, '')
@@ -163,23 +197,33 @@ function extractJsonObject(raw: string): AiWritePayload {
 
   const firstBrace = cleaned.indexOf('{');
   const lastBrace = cleaned.lastIndexOf('}');
+  if (firstBrace === -1 || lastBrace <= firstBrace) return null;
 
-  if (firstBrace !== -1 && lastBrace > firstBrace) {
-    try {
-      const parsed = JSON.parse(
-        cleaned.slice(firstBrace, lastBrace + 1),
-      ) as Record<string, unknown>;
-      return {
-        headline: asString(parsed.headline, 300),
-        subheadline: asString(parsed.subheadline, 400),
-        body: asString(parsed.body, 4000),
-        image_caption: asString(parsed.image_caption, 400),
-        suggested_image_prompt: asString(parsed.suggested_image_prompt, 500),
-      };
-    } catch {
-      // Fall through to plain text fallback
-    }
+  try {
+    const parsed = JSON.parse(
+      cleaned.slice(firstBrace, lastBrace + 1),
+    ) as Record<string, unknown>;
+    const payload: AiWritePayload = {
+      headline: asString(parsed.headline, 300),
+      subheadline: asString(parsed.subheadline, 400),
+      body: asString(parsed.body, 4000),
+      image_caption: asString(parsed.image_caption, 400),
+      suggested_image_prompt: asString(parsed.suggested_image_prompt, 500),
+    };
+    return hasAnyContent(payload) ? payload : null;
+  } catch {
+    return null;
   }
+}
+
+function extractJsonObject(raw: string): AiWritePayload {
+  const parsed = tryParseStrictJson(raw);
+  if (parsed) return parsed;
+
+  const cleaned = raw
+    .replace(/```json\s*/gi, '')
+    .replace(/```\s*/g, '')
+    .trim();
 
   return {
     headline: '',
@@ -202,9 +246,9 @@ function buildInstruction(
     'You are a senior Burmese newspaper editor for "သာလိကာ သတင်းစဉ်" (Thalikar Daily), a classic Myanmar daily newspaper.',
     'Write natural, clear, accurate Burmese Unicode (never Zawgyi). Avoid stiff literal translations and unnecessary English words.',
     'Do NOT invent real-world breaking facts, official dates, prices, statistics, or real people names that the editor did not provide.',
-    'Always respond with ONLY a valid JSON object containing these exact 5 string keys:',
+    'Respond directly with ONLY a valid JSON object containing these exact 5 string keys:',
     '{"headline":"","subheadline":"","body":"","image_caption":"","suggested_image_prompt":""}',
-    'No markdown fences, no extra explanation before or after the JSON.',
+    'No markdown fences, no chain-of-thought, and no extra explanation before or after the JSON.',
   ].join('\n');
 
   const contextBlock = [
@@ -295,16 +339,23 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   );
 
   const preferredModel = process.env.OPENROUTER_MODEL?.trim() ?? '';
-  const modelCandidates = preferredModel
-    ? Array.from(new Set([preferredModel, 'openrouter/free']))
-    : ['openrouter/free'];
+  const attempts = preferredModel
+    ? [preferredModel, 'openrouter/free', 'openrouter/free']
+    : ['openrouter/free', 'openrouter/free', 'openrouter/free'];
 
-  const origin = getHeader(req.headers, 'origin') || 'https://thalikar-daily.vercel.app';
+  const origin =
+    getHeader(req.headers, 'origin') || 'https://thalikar-daily.vercel.app';
+  const totalDeadline = Date.now() + 50000;
 
   let lastStatus = 502;
   let lastError = 'OpenRouter AI မှ အဖြေပြန်မရပါ။';
 
-  for (const model of modelCandidates) {
+  for (const model of attempts) {
+    const remainingMs = totalDeadline - Date.now();
+    if (remainingMs < 8000) break;
+
+    const timeoutMs = Math.min(35000, remainingMs);
+
     try {
       const orRes = await fetch(
         'https://openrouter.ai/api/v1/chat/completions',
@@ -318,14 +369,15 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
           },
           body: JSON.stringify({
             model,
-            temperature: rawAction === 'polish' || rawAction === 'shorten' ? 0.3 : 0.7,
-            max_tokens: 1200,
+            temperature:
+              rawAction === 'polish' || rawAction === 'shorten' ? 0.3 : 0.7,
+            max_tokens: 3000,
             messages: [
               { role: 'system', content: system },
               { role: 'user', content: user },
             ],
           }),
-          signal: AbortSignal.timeout(30000),
+          signal: AbortSignal.timeout(timeoutMs),
         },
       );
 
@@ -337,7 +389,8 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
             'OpenRouter အခမဲ့ အသုံးပြုခွင့် ခေတ္တပြည့်နေပါသည် — ခဏစောင့်ပြီး ပြန်စမ်းပါ။';
         } else if (orRes.status === 401) {
           return res.status(502).json({
-            error: 'OPENROUTER_API_KEY မမှန်ကန်ပါ — Vercel Settings တွင် ပြန်စစ်ပါ။',
+            error:
+              'OPENROUTER_API_KEY မမှန်ကန်ပါ — Vercel Settings တွင် ပြန်စစ်ပါ။',
           });
         } else {
           let detail = '';
@@ -353,17 +406,47 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       }
 
       const data = (await orRes.json()) as OpenRouterResponse;
-      const content = data.choices?.[0]?.message?.content?.trim() ?? '';
+      const choice = data.choices?.[0];
+      const usedModel = data.model || model;
+      const finishReason = choice?.finish_reason ?? 'unknown';
+      const content = extractMessageText(choice?.message);
+      const reasoningText =
+        typeof choice?.message?.reasoning === 'string'
+          ? choice.message.reasoning.trim()
+          : typeof choice?.message?.reasoning_content === 'string'
+            ? choice.message.reasoning_content.trim()
+            : '';
+
       if (!content) {
+        const recovered = reasoningText
+          ? tryParseStrictJson(reasoningText)
+          : null;
+        if (recovered) {
+          return res.status(200).json({
+            ...recovered,
+            modelUsed: usedModel,
+          });
+        }
+
         lastStatus = 502;
-        lastError = 'AI မှ စာသားအလွတ် ပြန်ပို့လာပါသည် — ထပ်စမ်းကြည့်ပါ။';
+        if (reasoningText && finishReason === 'length') {
+          lastError = `AI model (${usedModel}) သည် စဉ်းစားခန်း (reasoning) အတွင်း Token ကုန်သွားသဖြင့် အဖြေအလွတ် ပြန်လာပါသည် — Vercel ၏ OPENROUTER_MODEL တွင် reasoning မပါသော :free model တစ်ခု သတ်မှတ်ပါ။`;
+        } else {
+          lastError = `AI မှ စာသားအလွတ် ပြန်ပို့လာပါသည် (model: ${usedModel}, finish: ${finishReason}) — ထပ်စမ်းကြည့်ပါ။`;
+        }
         continue;
       }
 
       const result = extractJsonObject(content);
+      if (!hasAnyContent(result)) {
+        lastStatus = 502;
+        lastError = `AI (${usedModel}) မှ အကွက်အလွတ် JSON ပြန်ပို့လာပါသည် — ထပ်စမ်းကြည့်ပါ။`;
+        continue;
+      }
+
       return res.status(200).json({
         ...result,
-        modelUsed: model,
+        modelUsed: usedModel,
       });
     } catch (err: unknown) {
       lastStatus = 504;
