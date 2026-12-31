@@ -6,7 +6,6 @@ import {
   ChevronRight,
   Download,
   Loader2,
-  LogIn,
   Monitor,
   Newspaper,
   Share2,
@@ -330,7 +329,7 @@ export function ReaderEditionPage() {
 
   return (
     <div className="min-h-screen py-4 sm:py-6 px-3 sm:px-6">
-      {/* Compact Top Reader Action Bar */}
+      {/* Compact Top Reader Action Bar (Reader-only — no staff login link) */}
       <div className="max-w-4xl mx-auto mb-3 flex flex-wrap items-center justify-between gap-2 text-xs font-ui">
         <div className="flex flex-wrap items-center gap-2">
           <Link
@@ -396,14 +395,6 @@ export function ReaderEditionPage() {
               <span>App ထည့်မည်</span>
             </button>
           )}
-
-          <Link
-            to="/login"
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-ink-muted hover:text-crimson"
-          >
-            <LogIn className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">ဝန်ထမ်း</span>
-          </Link>
         </div>
       </div>
 
@@ -445,13 +436,15 @@ export function ReaderEditionPage() {
             {notFoundMessage ?? 'စာစောင် မတွေ့ရှိပါ။'}
           </p>
           <div className="mt-6 flex flex-wrap justify-center gap-3">
+            {!isTodayRoute && (
+              <Link to="/today" className="vintage-btn-primary">
+                <Newspaper className="w-4 h-4" />
+                <span>ယနေ့စာစောင်</span>
+              </Link>
+            )}
             <Link to="/archive" className="vintage-btn-secondary">
               <Archive className="w-4 h-4" />
               <span>စာစောင်ဟောင်းများ</span>
-            </Link>
-            <Link to="/login" className="vintage-btn-primary">
-              <LogIn className="w-4 h-4" />
-              <span>CMS / စီမံခန့်ခွဲမှု ဝင်မည်</span>
             </Link>
           </div>
         </div>
