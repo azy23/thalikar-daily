@@ -89,7 +89,7 @@ export function AdminPage() {
   const [packages, setPackages] = useState<AdPackage[]>([]);
   const [contracts, setContracts] = useState<AdContract[]>([]);
   const [draftReservedMap, setDraftReservedMap] = useState<DraftReservedMap>(
-    () => new Map()
+    () => new Map(),
   );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -141,7 +141,7 @@ export function AdminPage() {
       if (draftEdRes.error) throw new Error(draftEdRes.error.message);
 
       const draftIds = ((draftEdRes.data as Array<{ id: string }>) ?? []).map(
-        (d) => d.id
+        (d) => d.id,
       );
       const reservedCounts: DraftReservedMap = new Map();
 
@@ -157,7 +157,7 @@ export function AdminPage() {
         ((plcData as Array<{ ad_contract_id: string }>) ?? []).forEach((p) => {
           reservedCounts.set(
             p.ad_contract_id,
-            (reservedCounts.get(p.ad_contract_id) ?? 0) + 1
+            (reservedCounts.get(p.ad_contract_id) ?? 0) + 1,
           );
         });
       }
@@ -170,7 +170,7 @@ export function AdminPage() {
       setError(
         err instanceof Error
           ? err.message
-          : 'စီမံခန့်ခွဲမှု အချက်အလက်များ ဖတ်၍မရပါ။'
+          : 'စီမံခန့်ခွဲမှု အချက်အလက်များ ဖတ်၍မရပါ။',
       );
     } finally {
       setLoading(false);
@@ -240,7 +240,7 @@ export function AdminPage() {
 
   const expiringContracts = useMemo(
     () => enrichedContracts.filter((item) => item.lock.isExpiringSoon),
-    [enrichedContracts]
+    [enrichedContracts],
   );
 
   const filteredContracts = useMemo(() => {
@@ -272,7 +272,7 @@ export function AdminPage() {
       setActiveTab('advertisers');
       showToast(
         'err',
-        'ကြော်ငြာစာချုပ် မဖွင့်မီ 「ကြော်ငြာအပ်သူ」 အနည်းဆုံး တစ်ဦး အရင်ထည့်သွင်းပေးပါ။'
+        'ကြော်ငြာစာချုပ် မဖွင့်မီ 「ကြော်ငြာအပ်သူ」 အနည်းဆုံး တစ်ဦး အရင်ထည့်သွင်းပေးပါ။',
       );
       return;
     }
@@ -294,12 +294,12 @@ export function AdminPage() {
       const label = CONTRACT_STATUS_LABELS[statusTarget.nextStatus];
       setStatusTarget(null);
       await handleActionSuccess(
-        `"${statusTarget.contract.title}" ကို "${label}" သို့ ပြောင်းလဲပြီးပါပြီ။`
+        `"${statusTarget.contract.title}" ကို "${label}" သို့ ပြောင်းလဲပြီးပါပြီ။`,
       );
     } catch (err: unknown) {
       showToast(
         'err',
-        err instanceof Error ? err.message : 'အခြေအနေ ပြောင်း၍မရပါ။'
+        err instanceof Error ? err.message : 'အခြေအနေ ပြောင်း၍မရပါ။',
       );
       setStatusTarget(null);
     } finally {
@@ -569,8 +569,8 @@ export function AdminPage() {
                           100,
                           Math.round(
                             (contract.credits_used / contract.credits_purchased) *
-                              100
-                          )
+                              100,
+                          ),
                         )
                       : 0;
 
@@ -584,7 +584,6 @@ export function AdminPage() {
                       }`}
                     >
                       <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
-                        {/* Left Info */}
                         <div className="min-w-0 flex-1 space-y-2">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="vintage-badge">
@@ -641,7 +640,6 @@ export function AdminPage() {
                             </div>
                           </div>
 
-                          {/* Credit Bar */}
                           <div className="max-w-lg space-y-1">
                             <div className="flex flex-wrap justify-between gap-2 text-xs font-ui">
                               <span>
@@ -688,7 +686,6 @@ export function AdminPage() {
                             </div>
                           </div>
 
-                          {/* Finance Row */}
                           <div className="flex flex-wrap gap-x-5 gap-y-1 text-xs font-ui text-ink-muted">
                             <span>
                               သဘောတူငွေ:{' '}
@@ -716,7 +713,6 @@ export function AdminPage() {
                           </div>
                         </div>
 
-                        {/* Right Action Buttons */}
                         <div className="flex flex-wrap lg:justify-end gap-2 shrink-0 lg:max-w-[330px]">
                           {contract.status !== 'cancelled' && (
                             <button
@@ -867,7 +863,14 @@ export function AdminPage() {
             refreshToken={refreshToken}
           />
         ) : activeTab === 'archive' ? (
-          <ArchiveAuditTab refreshToken={refreshToken} onToast={showToast} />
+          <ArchiveAuditTab
+            refreshToken={refreshToken}
+            onToast={showToast}
+            onDataChanged={async () => {
+              await loadCoreData();
+              setRefreshToken((n) => n + 1);
+            }}
+          />
         ) : (
           <AnalyticsQrTab
             contracts={contracts}
