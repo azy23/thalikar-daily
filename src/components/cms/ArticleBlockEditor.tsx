@@ -33,6 +33,7 @@ import type {
   ImageFilterType,
 } from '../../types/database';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
+import { AiAssistantPanel } from './AiAssistantPanel';
 
 interface ArticleBlockEditorProps {
   editionId: string;
@@ -213,7 +214,9 @@ export function ArticleBlockEditor({
       {articles.length === 0 ? (
         <div className="py-10 text-center border border-dashed border-rule bg-parchment/40">
           <FileText className="w-8 h-8 mx-auto text-ink-faint mb-2" />
-          <p className="text-sm font-bold text-ink">သတင်း Block များ မရှိသေးပါ</p>
+          <p className="text-sm font-bold font-ui text-ink">
+            သတင်း Block များ မရှိသေးပါ
+          </p>
           <p className="text-xs font-ui text-ink-muted mt-1">
             အပေါ်က 「+ ခေါင်းကြီးသတင်း」 သို့မဟုတ် 「+ သာမန်သတင်း」 ခလုတ်ကို
             နှိပ်ပြီး စတင်ရေးသားပါ။
@@ -247,7 +250,7 @@ export function ArticleBlockEditor({
                     <span className="text-[10px] font-bold font-ui px-2 py-0.5 border border-ink/50 bg-parchment-light text-ink shrink-0">
                       {LAYOUT_LABELS[article.layout_type]}
                     </span>
-                    <span className="text-sm font-bold text-ink truncate">
+                    <span className="text-sm font-bold font-ui text-ink truncate">
                       {article.headline || '(ခေါင်းစီးမရှိသေး)'}
                     </span>
                     {article.is_breaking && (
@@ -366,6 +369,23 @@ export function ArticleBlockEditor({
                         </select>
                       </div>
                     </div>
+
+                    {!isArchived && (
+                      <AiAssistantPanel
+                        article={article}
+                        editionId={editionId}
+                        onApplyText={(patch) =>
+                          onUpdateLocal(article.id, patch)
+                        }
+                        onImageSaved={(url) => onImageSaved(article.id, url)}
+                        onUploadNotice={(item) =>
+                          setUploadNotice((prev) => ({
+                            ...prev,
+                            [article.id]: item,
+                          }))
+                        }
+                      />
+                    )}
 
                     <div>
                       <label className="block text-xs font-bold font-ui text-ink mb-1">
