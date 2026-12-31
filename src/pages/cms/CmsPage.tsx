@@ -11,6 +11,7 @@ import {
   Monitor,
   Plus,
   RefreshCw,
+  RotateCcw,
   Save,
   Send,
   Settings2,
@@ -34,6 +35,7 @@ import {
   formatEditionDateDisplay,
   toMyanmarDigits,
 } from '../../lib/formatters';
+import { formatMyanmarEraDate } from '../../lib/myanmarDate';
 import { formatDateTimeShort } from '../../lib/newspaperConstants';
 import type {
   Article,
@@ -576,6 +578,18 @@ export function CmsPage() {
       );
     } finally {
       setBusyContractId(null);
+    }
+  };
+
+  const handleRecalculateMetaMyanmarDate = () => {
+    if (!metaForm || !metaForm.edition_date) return;
+    const autoMyanmarDate = formatMyanmarEraDate(metaForm.edition_date);
+    if (autoMyanmarDate) {
+      setMetaForm({
+        ...metaForm,
+        myanmar_era_date: autoMyanmarDate,
+      });
+      setMetaDirty(true);
     }
   };
 
@@ -1139,9 +1153,16 @@ export function CmsPage() {
                           disabled={selectedEdition.status === 'archived'}
                           value={metaForm.edition_date}
                           onChange={(e) => {
+                            const nextDate = e.target.value;
+                            const autoMyanmarDate = nextDate
+                              ? formatMyanmarEraDate(nextDate)
+                              : '';
                             setMetaForm({
                               ...metaForm,
-                              edition_date: e.target.value,
+                              edition_date: nextDate,
+                              myanmar_era_date: nextDate
+                                ? autoMyanmarDate || metaForm.myanmar_era_date
+                                : '',
                             });
                             setMetaDirty(true);
                           }}
@@ -1191,9 +1212,22 @@ export function CmsPage() {
                     </div>
 
                     <div>
-                      <label className="block text-xs font-bold font-ui text-ink mb-1">
-                        မြန်မာသက္ကရာဇ် ရက်စွဲ
-                      </label>
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <label className="block text-xs font-bold font-ui text-ink">
+                          မြန်မာသက္ကရာဇ် ရက်စွဲ
+                        </label>
+                        {selectedEdition.status !== 'archived' && (
+                          <button
+                            type="button"
+                            onClick={handleRecalculateMetaMyanmarDate}
+                            disabled={!metaForm.edition_date}
+                            className="inline-flex items-center gap-1 text-[11px] font-bold font-ui text-crimson hover:underline disabled:opacity-40"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>ပြန်တွက်</span>
+                          </button>
+                        )}
+                      </div>
                       <input
                         type="text"
                         disabled={selectedEdition.status === 'archived'}
@@ -1205,7 +1239,7 @@ export function CmsPage() {
                           });
                           setMetaDirty(true);
                         }}
-                        placeholder="ဥပမာ — ၁၃၈၈ ခုနှစ်၊ နတ်တော်လဆုတ် ၇ ရက်"
+                        placeholder="ဥပမာ — ၁၃၈၈ ခုနှစ်၊ နတ်တော်လဆုတ် ၇ ရက်၊ ကြာသပတေးနေ့"
                         className="vintage-input !py-2 text-sm"
                       />
                     </div>

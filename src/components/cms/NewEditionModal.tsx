@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
-import { AlertTriangle, Copy, Loader2, Plus, X } from 'lucide-react';
+import { AlertTriangle, Copy, Loader2, Plus, RotateCcw, X } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import { useAuth } from '../../contexts/AuthContext';
 import { toMyanmarDigits } from '../../lib/formatters';
+import { formatMyanmarEraDate } from '../../lib/myanmarDate';
 import { addDaysIso, getLocalTodayIso } from '../../lib/newspaperConstants';
 import type { Article, Edition } from '../../types/database';
 
@@ -41,7 +42,7 @@ export function NewEditionModal({
     setEditionDate(defaultDate);
     setVolumeNo(String(latestEdition?.volume_no ?? 1));
     setIssueNo(String((latestEdition?.issue_no ?? 0) + 1));
-    setMyanmarEraDate('');
+    setMyanmarEraDate(formatMyanmarEraDate(defaultDate));
     setWeatherNote(latestEdition?.weather_note ?? '');
     setEditorNote('');
     setCloneFromId('');
@@ -49,6 +50,26 @@ export function NewEditionModal({
   }, [open, latestEdition]);
 
   if (!open) return null;
+
+  const handleEditionDateChange = (nextDate: string) => {
+    setEditionDate(nextDate);
+    if (!nextDate) {
+      setMyanmarEraDate('');
+      return;
+    }
+    const autoMyanmarDate = formatMyanmarEraDate(nextDate);
+    if (autoMyanmarDate) {
+      setMyanmarEraDate(autoMyanmarDate);
+    }
+  };
+
+  const handleRecalculateMyanmarDate = () => {
+    if (!editionDate) return;
+    const autoMyanmarDate = formatMyanmarEraDate(editionDate);
+    if (autoMyanmarDate) {
+      setMyanmarEraDate(autoMyanmarDate);
+    }
+  };
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -210,7 +231,7 @@ export function NewEditionModal({
                 type="date"
                 required
                 value={editionDate}
-                onChange={(e) => setEditionDate(e.target.value)}
+                onChange={(e) => handleEditionDateChange(e.target.value)}
                 className="vintage-input !py-2 text-sm"
               />
             </div>
@@ -245,16 +266,31 @@ export function NewEditionModal({
           </div>
 
           <div>
-            <label className="block text-xs font-bold font-ui text-ink mb-1">
-              မြန်မာသက္ကရာဇ် ရက်စွဲ (ရွေးချယ်ရန်)
-            </label>
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <label className="block text-xs font-bold font-ui text-ink">
+                မြန်မာသက္ကရာဇ် ရက်စွဲ (အလိုအလျောက် / ပြင်ဆင်နိုင်)
+              </label>
+              <button
+                type="button"
+                onClick={handleRecalculateMyanmarDate}
+                disabled={!editionDate}
+                className="inline-flex items-center gap-1 text-[11px] font-bold font-ui text-crimson hover:underline disabled:opacity-40"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>ပြန်တွက်</span>
+              </button>
+            </div>
             <input
               type="text"
               value={myanmarEraDate}
               onChange={(e) => setMyanmarEraDate(e.target.value)}
-              placeholder="ဥပမာ — ၁၃၈၈ ခုနှစ်၊ နတ်တော်လဆုတ် ၇ ရက်"
+              placeholder="ဥပမာ — ၁၃၈၈ ခုနှစ်၊ နတ်တော်လဆုတ် ၇ ရက်၊ ကြာသပတေးနေ့"
               className="vintage-input !py-2 text-sm"
             />
+            <p className="text-[11px] font-ui text-ink-faint mt-1">
+              အင်္ဂလိပ်ရက်စွဲ ရွေးလိုက်တာနဲ့ အလိုအလျောက် တွက်ထည့်ပေးပါသည်။ လိုအပ်ပါက
+              ကိုယ်တိုင် ပြင်ဆင်ရေးနိုင်ပါသည်။
+            </p>
           </div>
 
           <div>
