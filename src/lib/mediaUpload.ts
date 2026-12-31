@@ -46,7 +46,7 @@ function canvasToBlob(
   });
 }
 
-async function compressImageForNews(file: File): Promise<{
+async function compressImageForPress(file: File): Promise<{
   blob: Blob;
   mimeType: string;
   extension: string;
@@ -76,7 +76,6 @@ async function compressImageForNews(file: File): Promise<{
     throw new Error('Browser Canvas စနစ်ကို ဖွင့်၍မရပါ။');
   }
 
-  // Fill with vintage cream before drawing so transparent PNG line-art stays crisp
   ctx.fillStyle = '#FAF4E6';
   ctx.fillRect(0, 0, targetWidth, targetHeight);
   ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
@@ -101,9 +100,10 @@ function generateShortToken(): string {
   return Math.random().toString(36).slice(2, 10);
 }
 
-export async function uploadArticleImage(
+async function uploadToBucket(
   file: File,
-  editionId: string,
+  bucket: 'news-media' | 'ad-media',
+  prefix: string,
 ): Promise<UploadedImageResult> {
   if (!supabase) {
     throw new Error('Supabase ချိတ်ဆက်မှု မရှိသေးပါ။');
@@ -117,11 +117,11 @@ export async function uploadArticleImage(
     throw new Error('ပုံဖိုင်အရွယ်အစားသည် 10 MB ထက် မကြီးရပါ။');
   }
 
-  const compressed = await compressImageForNews(file);
-  const storagePath = `editions/${editionId}/${Date.now()}-${generateShortToken()}.${compressed.extension}`;
+  const compressed = await compressImageForPress(file);
+  const storagePath = `${prefix}/${Date.now()}-${generateShortToken()}.${compressed.extension}`;
 
   const { error: uploadError } = await supabase.storage
-    .from('news-media')
+    .from(bucket)
     .upload(storagePath, compressed.blob, {
       contentType: compressed.mimeType,
       cacheControl: '31536000',
@@ -132,7 +132,7 @@ export async function uploadArticleImage(
     throw new Error(`ပုံတင်၍မရပါ: ${uploadError.message}`);
   }
 
-  const { data } = supabase.storage.from('news-media').getPublicUrl(storagePath);
+  const { data } = supabase.storage.from(bucket).getPublicUrl(storagePath);
   if (!data.publicUrl) {
     throw new Error('ပုံ URL ရယူ၍မရပါ။');
   }
@@ -143,4 +143,19 @@ export async function uploadArticleImage(
     sizeKb: Math.max(1, Math.round(compressed.blob.size / 1024)),
     mimeType: compressed.mimeType,
   };
+}
+
+export function uploadArticleImage(
+  file: File,
+  editionId: string,
+): Promise<UploadedImageResult> {
+  return uploadToBucket(file, 'news-media', `editions/${editionId}`);
+}
+
+export function uploadAdImage(
+  file: File,
+  scopeKey: string,
+): Promise<UploadedImageResult> {
+  const safeScope = scopeKey.replace(/[^a-zA-Z0-9_-]/g, '') || 'general';
+  return uploadToBucket(file, 'ad-media', `contracts/${safeScope}`);
 }

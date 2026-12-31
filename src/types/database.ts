@@ -200,3 +200,27 @@ export interface AuditLog {
   detail_json: Record<string, unknown> | null;
   created_at: string;
 }
+
+export interface QrLocation {
+  id: string;
+  code: string;
+  label: string;
+  address: string | null;
+  note: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export type AnalyticsEventType = 'scan' | 'impression' | 'click';
+
+export interface AnalyticsDailyRow {
+  id: string;
+  event_date: string;
+  edition_id: string;
+  ad_contract_id: string | null;
+  source_tag: string;
+  event_type: AnalyticsEventType;
+  count: number;
+  updated_at: string;
+}

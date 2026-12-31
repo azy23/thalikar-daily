@@ -183,7 +183,7 @@
     background-color: #3f3124;
   }
 
-  /* Vintage press photo filters for Step 3 & Step 5 */
+  /* Vintage press photo filters */
   .img-filter-original {
     filter: none;
   }
@@ -194,5 +194,37 @@
 
   .img-filter-halftone {
     filter: grayscale(100%) sepia(24%) contrast(1.35) brightness(1.02);
+  }
+}
+
+@media print {
+  body {
+    background: #ffffff !important;
+  }
+
+  body.printing-qr-standee * {
+    visibility: hidden;
+  }
+
+  body.printing-qr-standee .qr-print-sheet,
+  body.printing-qr-standee .qr-print-sheet * {
+    visibility: visible;
+  }
+
+  body.printing-qr-standee .qr-print-sheet {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    max-width: 165mm;
+    margin: 0 auto;
+    box-shadow: none !important;
+    border: 4px double #2b2118 !important;
+    background: #faf4e6 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .no-print {
+    display: none !important;
   }
 }

@@ -1,0 +1,19 @@
+{
+  "name": "သာလိကာ သတင်းစဉ် — Thalikar Daily",
+  "short_name": "သာလိကာ",
+  "description": "QR ဖတ်ရုံဖြင့် ရှေးဟောင်းမြန်မာသတင်းစာစတိုင် နေ့စဉ်သတင်းစဉ် ဖတ်ရှုနိုင်သည့် PWA စနစ်",
+  "start_url": "/today",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#F3E8D2",
+  "theme_color": "#7A241C",
+  "lang": "my",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
