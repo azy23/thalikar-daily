@@ -71,7 +71,29 @@ interface CloudflareTextResponse {
   }>;
 }
 
-const DEFAULT_CLOUDFLARE_TEXT_MODEL = '@cf/meta/llama-3.2-1b-instruct';
+const DEFAULT_CLOUDFLARE_TEXT_MODEL = '@cf/meta/llama-4-scout-17b-16e-instruct';
+const DEFAULT_CLOUDFLARE_MAX_TOKENS = 3000;
+
+const MAX_LEN = {
+  notes: 4000,
+  headline: 500,
+  subheadline: 800,
+  body: 12000,
+  imageCaption: 800,
+  imagePrompt: 800,
+} as const;
+
+function parsePositiveInt(
+  raw: string | undefined,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  if (!raw) return fallback;
+  const parsed = Number.parseInt(raw.trim(), 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(max, Math.max(min, parsed));
+}
 
 function getHeader(
   headers: Record<string, string | string[] | undefined>,
@@ -262,16 +284,79 @@ function tryParseStrictJson(raw: string): AiWritePayload | null {
       cleaned.slice(firstBrace, lastBrace + 1),
     ) as Record<string, unknown>;
     const payload: AiWritePayload = {
-      headline: asString(parsed.headline, 300),
-      subheadline: asString(parsed.subheadline, 400),
-      body: asString(parsed.body, 4000),
-      image_caption: asString(parsed.image_caption, 400),
-      suggested_image_prompt: asString(parsed.suggested_image_prompt, 500),
+      headline: asString(parsed.headline, MAX_LEN.headline),
+      subheadline: asString(parsed.subheadline, MAX_LEN.subheadline),
+      body: asString(parsed.body, MAX_LEN.body),
+      image_caption: asString(parsed.image_caption, MAX_LEN.imageCaption),
+      suggested_image_prompt: asString(
+        parsed.suggested_image_prompt,
+        MAX_LEN.imagePrompt,
+      ),
     };
     return hasAnyContent(payload) ? payload : null;
   } catch {
     return null;
   }
+}
+
+function readJsonStringValue(input: string, startIndex: number): string {
+  let result = '';
+  let i = startIndex;
+  while (i < input.length) {
+    const ch = input[i];
+    if (ch === '\\') {
+      const next = input[i + 1];
+      if (next === undefined) break;
+      if (next === 'n') {
+        result += '\n';
+        i += 2;
+      } else if (next === 'r') {
+        result += '\r';
+        i += 2;
+      } else if (next === 't') {
+        result += '\t';
+        i += 2;
+      } else if (next === '"' || next === '\\' || next === '/') {
+        result += next;
+        i += 2;
+      } else if (next === 'b') {
+        result += '\b';
+        i += 2;
+      } else if (next === 'f') {
+        result += '\f';
+        i += 2;
+      } else if (next === 'u') {
+        const hex = input.slice(i + 2, i + 6);
+        if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+          result += String.fromCharCode(parseInt(hex, 16));
+          i += 6;
+        } else {
+          break;
+        }
+      } else {
+        result += next;
+        i += 2;
+      }
+    } else if (ch === '"') {
+      break;
+    } else {
+      result += ch;
+      i += 1;
+    }
+  }
+  return result.trim();
+}
+
+function extractPartialJsonField(
+  text: string,
+  key: keyof AiWritePayload,
+  maxLen: number,
+): string {
+  const pattern = new RegExp(`"${key}"\\s*:\\s*"`);
+  const match = pattern.exec(text);
+  if (!match) return '';
+  const valueStart = match.index + match[0].length;
+  return readJsonStringValue(text, valueStart).slice(0, maxLen);
 }
 
 function extractJsonObject(raw: string): AiWritePayload {
@@ -283,10 +368,32 @@ function extractJsonObject(raw: string): AiWritePayload {
     .replace(/```\s*/g, '')
     .trim();
 
+  // Recover fields cleanly if the model truncated before closing the JSON object
+  const partial: AiWritePayload = {
+    headline: extractPartialJsonField(cleaned, 'headline', MAX_LEN.headline),
+    subheadline: extractPartialJsonField(
+      cleaned,
+      'subheadline',
+      MAX_LEN.subheadline,
+    ),
+    body: extractPartialJsonField(cleaned, 'body', MAX_LEN.body),
+    image_caption: extractPartialJsonField(
+      cleaned,
+      'image_caption',
+      MAX_LEN.imageCaption,
+    ),
+    suggested_image_prompt: extractPartialJsonField(
+      cleaned,
+      'suggested_image_prompt',
+      MAX_LEN.imagePrompt,
+    ),
+  };
+  if (hasAnyContent(partial)) return partial;
+
   return {
     headline: '',
     subheadline: '',
-    body: cleaned.slice(0, 4000),
+    body: cleaned.slice(0, MAX_LEN.body),
     image_caption: '',
     suggested_image_prompt: '',
   };
@@ -302,11 +409,11 @@ function buildInstruction(
 ): { system: string; user: string } {
   const system = [
     'သင်သည် "သာလိကာ သတင်းစဉ်" (Thalikar Daily) မြန်မာသတင်းစာ၏ အယ်ဒီတာအကူဖြစ်သည်။',
-    'မြန်မာ Unicode ဖြင့် သဘာဝကျကျ၊ တိုတိုရှင်းရှင်းနှင့် ရှင်းလင်းစွာ ရေးပါ။ မေးခွန်းကို ပြန်မကူးပါနှင့်။ ထပ်ခါထပ်ခါ မရေးပါနှင့်။ Zawgyi မသုံးပါနှင့်။',
+    'မြန်မာ Unicode ဖြင့် သဘာဝကျကျ၊ ရှင်းလင်းစွာနှင့် ပြည့်စုံစွာ ရေးပါ။ မေးခွန်းကို ပြန်မကူးပါနှင့်။ ထပ်ခါထပ်ခါ မရေးပါနှင့်။ Zawgyi မသုံးပါနှင့်။',
     'အယ်ဒီတာ မပေးထားသော ရက်စွဲ၊ ဂဏန်း၊ ဈေးနှုန်းနှင့် လူအမည်များကို မခန့်မှန်း မထည့်သွင်းပါနှင့်။',
-    'Respond with ONLY a valid JSON object containing these exact 5 string keys:',
+    'Respond with ONLY a valid, complete JSON object containing these exact 5 string keys:',
     '{"headline":"","subheadline":"","body":"","image_caption":"","suggested_image_prompt":""}',
-    'No markdown fences and no extra commentary before or after the JSON.',
+    'Keep sentences complete and close the JSON object properly. No markdown fences and no extra commentary.',
   ].join('\n');
 
   const contextBlock = [
@@ -323,15 +430,15 @@ function buildInstruction(
   switch (action) {
     case 'draft':
       task =
-        'Draft a short classic Burmese newspaper item based only on the notes above. Fill headline, concise subheadline, and body (2-3 short paragraphs).';
+        'Draft a complete, well-structured classic Burmese newspaper item based only on the notes above. Fill headline, concise subheadline, and body (2-4 complete paragraphs). Finish cleanly and close the JSON object.';
       break;
     case 'polish':
       task =
-        'Proofread and polish the Burmese spelling, grammar, and newspaper tone of the current headline, subheadline, and body without changing facts.';
+        'Proofread and polish the Burmese spelling, grammar, and newspaper tone of the current headline, subheadline, and body without changing facts or dropping paragraphs. Close the JSON object cleanly.';
       break;
     case 'shorten':
       task =
-        'Shorten the current Burmese headline, subheadline, and body into concise mobile-friendly copy without losing core facts.';
+        'Shorten the current Burmese headline, subheadline, and body into concise mobile-friendly copy without losing core facts. Close the JSON object cleanly.';
       break;
     case 'cartoon_caption':
       task =
@@ -477,6 +584,7 @@ async function callCloudflareText(
   system: string,
   user: string,
   temperature: number,
+  maxTokens: number,
   timeoutMs: number,
 ): Promise<ProviderAttemptResult> {
   const endpoint = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${model.trim()}`;
@@ -494,7 +602,7 @@ async function callCloudflareText(
           { role: 'user', content: user },
         ],
         temperature,
-        max_tokens: 900,
+        max_tokens: maxTokens,
       }),
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -599,6 +707,12 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   const cfApiToken = process.env.CLOUDFLARE_API_TOKEN?.trim() ?? '';
   const cfTextModel =
     process.env.CLOUDFLARE_TEXT_MODEL?.trim() || DEFAULT_CLOUDFLARE_TEXT_MODEL;
+  const cfMaxTokens = parsePositiveInt(
+    process.env.CLOUDFLARE_MAX_TOKENS,
+    DEFAULT_CLOUDFLARE_MAX_TOKENS,
+    500,
+    6000,
+  );
   const openRouterKey = process.env.OPENROUTER_API_KEY?.trim() ?? '';
   const openRouterModel = process.env.OPENROUTER_MODEL?.trim() ?? '';
 
@@ -619,11 +733,14 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       .json({ error: 'AI လုပ်ဆောင်ချက် အမျိုးအစား မမှန်ကန်ပါ။' });
   }
 
-  const notes = asString(body.notes, 2000);
+  const notes = asString(body.notes, MAX_LEN.notes);
   const layoutType = asString(body.layoutType, 40);
-  const currentHeadline = asString(body.currentHeadline, 300);
-  const currentSubheadline = asString(body.currentSubheadline, 400);
-  const currentBody = asString(body.currentBody, 4000);
+  const currentHeadline = asString(body.currentHeadline, MAX_LEN.headline);
+  const currentSubheadline = asString(
+    body.currentSubheadline,
+    MAX_LEN.subheadline,
+  );
+  const currentBody = asString(body.currentBody, MAX_LEN.body);
 
   if (!notes && !currentHeadline && !currentBody) {
     return res.status(400).json({
@@ -645,7 +762,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   const origin =
     getHeader(req.headers, 'origin') || 'https://thalikar-daily.vercel.app';
 
-  const totalDeadline = Date.now() + 45000;
+  const totalDeadline = Date.now() + 50000;
   const errors: string[] = [];
   let lastStatus = 502;
 
@@ -664,8 +781,8 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
           system,
           user,
           temperature,
-          2000,
-          Math.min(18000, remaining),
+          3000,
+          Math.min(20000, remaining),
         );
         if (result.ok) {
           return res.status(200).json({
@@ -679,7 +796,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     }
   }
 
-  // 2) Cloudflare Workers AI (reuses existing credentials; defaults to HeatSafe model)
+  // 2) Cloudflare Workers AI (primary free provider)
   if (hasCloudflareText) {
     const remaining = totalDeadline - Date.now();
     if (remaining >= 5000) {
@@ -690,7 +807,8 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
         system,
         user,
         temperature,
-        Math.min(20000, remaining),
+        cfMaxTokens,
+        Math.min(35000, remaining),
       );
       if (result.ok) {
         return res.status(200).json({
@@ -716,7 +834,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
         system,
         user,
         temperature,
-        2000,
+        3000,
         Math.min(12000, remaining),
         {
           'HTTP-Referer': origin,
