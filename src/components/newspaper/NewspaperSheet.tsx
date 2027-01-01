@@ -82,14 +82,18 @@ export function NewspaperSheet({
       return (
         <article
           key={article.id}
-          className="border-y-2 border-ink bg-parchment-dark/25 px-4 py-4 text-center"
+          className="flex flex-col border-y-2 border-ink bg-parchment-dark/25 px-4 py-4 text-center"
         >
           <Quote className="w-5 h-5 text-crimson mx-auto mb-1.5" />
-          <h3 className="text-base sm:text-lg font-bold text-ink leading-[1.7]">
+          <h3
+            className={`font-bold text-ink leading-[1.75] break-words ${
+              isBroadsheet ? 'text-base sm:text-lg' : 'text-[15px]'
+            }`}
+          >
             “{article.headline}”
           </h3>
           {article.body && (
-            <p className="text-xs font-ui text-ink-muted mt-2 whitespace-pre-line leading-relaxed">
+            <p className="text-xs font-ui text-ink-muted mt-2 whitespace-pre-line leading-relaxed break-words">
               {article.body}
             </p>
           )}
@@ -106,23 +110,23 @@ export function NewspaperSheet({
       return (
         <article
           key={article.id}
-          className="border-2 border-ink/80 bg-brass-soft/70 p-3.5"
+          className="flex flex-col border-2 border-ink/80 bg-brass-soft/70 p-3.5"
         >
-          <div className="relative z-10 flex flex-wrap items-center gap-2 mb-2.5">
-            <span className="inline-flex items-center text-[11px] font-ui font-bold leading-relaxed bg-ink text-parchment-light px-2 py-0.5">
+          <div className="relative z-10 flex flex-wrap items-center gap-2 mb-3.5 pb-0.5">
+            <span className="inline-flex items-center text-[11px] font-ui font-bold leading-[1.6] bg-ink text-parchment-light px-2.5 py-1 overflow-visible">
               အသိပေးချက်
             </span>
             {article.is_breaking && (
-              <span className="inline-flex items-center text-[11px] font-ui font-bold leading-relaxed text-crimson border border-crimson px-1.5 py-0.5">
+              <span className="inline-flex items-center text-[11px] font-ui font-bold leading-[1.6] text-crimson border border-crimson px-2 py-1 overflow-visible">
                 အရေးကြီး
               </span>
             )}
           </div>
-          <h3 className="text-base font-bold text-ink leading-[1.65] pt-0.5">
+          <h3 className="relative z-0 bg-transparent m-0 pt-1 text-base font-bold text-ink leading-[1.7] break-words">
             {article.headline}
           </h3>
           {article.body && (
-            <p className="text-xs font-ui text-ink-muted mt-2 whitespace-pre-line leading-relaxed">
+            <p className="text-xs font-ui text-ink-muted mt-2 whitespace-pre-line leading-relaxed break-words">
               {article.body}
             </p>
           )}
@@ -148,12 +152,12 @@ export function NewspaperSheet({
       return (
         <article
           key={article.id}
-          className="border border-ink bg-parchment-light p-3"
+          className="flex flex-col border border-ink bg-parchment-light p-3"
         >
-          <p className="text-[11px] font-ui font-bold text-crimson border-b border-rule pb-1.5 mb-2.5 leading-relaxed">
+          <p className="text-[11px] font-ui font-bold text-crimson border-b border-rule pb-1.5 mb-3 leading-[1.6]">
             ကာတွန်း / ဓာတ်ပုံမှတ်တမ်း
           </p>
-          <h3 className="text-base font-bold text-ink leading-[1.65] mb-2.5 pt-0.5">
+          <h3 className="relative z-0 bg-transparent m-0 pt-0.5 text-base font-bold text-ink leading-[1.7] mb-2.5 break-words">
             {article.headline}
           </h3>
           {article.image_url ? (
@@ -175,7 +179,7 @@ export function NewspaperSheet({
             </div>
           )}
           {article.body && (
-            <p className="text-xs font-ui text-ink-muted mt-2.5 whitespace-pre-line leading-relaxed">
+            <p className="text-xs font-ui text-ink-muted mt-2.5 whitespace-pre-line leading-relaxed break-words">
               {article.body}
             </p>
           )}
@@ -187,32 +191,42 @@ export function NewspaperSheet({
     return (
       <article
         key={article.id}
-        className={isHero ? 'pb-5 border-b-2 border-ink' : 'pb-4 border-b border-rule'}
+        className={`flex flex-col ${
+          isHero ? 'pb-5 border-b-2 border-ink' : 'pb-4 border-b border-rule'
+        }`}
       >
-        <div className="relative z-10 flex flex-wrap items-center gap-2 mb-3">
+        <div className="relative z-10 flex flex-wrap items-center gap-2 mb-4 pb-1">
           {article.is_breaking && (
-            <span className="inline-flex items-center gap-1 text-[11px] font-ui font-bold leading-relaxed bg-crimson text-parchment-light px-2 py-0.5">
+            <span className="inline-flex items-center gap-1 text-[11px] font-ui font-bold leading-[1.6] bg-crimson text-parchment-light px-2.5 py-1 overflow-visible">
               <AlertTriangle className="w-3 h-3 shrink-0" />
               <span>သတင်းထူး</span>
             </span>
           )}
-          <span className="inline-flex items-center text-[11px] font-ui font-bold leading-relaxed text-ink-muted border border-ink/40 bg-parchment px-2 py-0.5">
+          <span className="inline-flex items-center text-[11px] font-ui font-bold leading-[1.6] text-ink border border-ink/50 bg-parchment px-2.5 py-1 overflow-visible">
             {sectionLabel}
           </span>
         </div>
 
         <h2
-          className={
+          className={`relative z-0 bg-transparent m-0 pt-1 font-bold text-ink break-words ${
             isHero
-              ? 'text-2xl sm:text-3xl font-bold text-ink leading-[1.75] pt-0.5'
-              : 'text-lg font-bold text-ink leading-[1.65] pt-0.5'
-          }
+              ? isBroadsheet
+                ? 'text-[22px] sm:text-[26px] leading-[1.8]'
+                : 'text-[20px] leading-[1.8]'
+              : isBroadsheet
+                ? 'text-lg leading-[1.7]'
+                : 'text-base leading-[1.7]'
+          }`}
         >
           {article.headline}
         </h2>
 
         {article.subheadline && (
-          <p className="text-sm font-ui font-bold text-ink-muted mt-2 leading-[1.65]">
+          <p
+            className={`font-ui font-bold text-ink-muted mt-2 leading-[1.7] break-words ${
+              isBroadsheet ? 'text-sm' : 'text-[13px]'
+            }`}
+          >
             {article.subheadline}
           </p>
         )}
@@ -236,7 +250,7 @@ export function NewspaperSheet({
 
         {article.body && (
           <p
-            className={`mt-3 text-ink whitespace-pre-line ${
+            className={`mt-3 text-ink whitespace-pre-line break-words ${
               isHero ? 'text-sm leading-relaxed' : 'text-[13px] leading-relaxed'
             }`}
           >
