@@ -25,7 +25,7 @@
   h2,
   h3,
   h4 {
-    line-height: 1.5;
+    line-height: 1.65;
   }
 
   button,
@@ -33,6 +33,11 @@
   select,
   textarea {
     font-family: 'Padauk', 'Noto Serif Myanmar', system-ui, sans-serif;
+  }
+
+  ::selection {
+    background-color: rgba(122, 36, 28, 0.22);
+    color: #2b2118;
   }
 }
 
@@ -84,7 +89,7 @@
     padding: 0.15rem 0.55rem;
     font-size: 0.78rem;
     font-weight: 700;
-    line-height: 1.5;
+    line-height: 1.6;
   }
 
   .vintage-input {
