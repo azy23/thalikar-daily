@@ -1,9 +1,14 @@
 type AiWriteAction =
   | 'draft'
+  | 'headlines'
+  | 'proofread'
   | 'polish'
   | 'shorten'
   | 'cartoon_caption'
+  | 'article_to_cartoon'
   | 'quote';
+
+type AiModelPreset = 'auto_burmese' | 'cf_fast' | 'openrouter_free';
 
 interface ApiRequest {
   method?: string;
@@ -23,11 +28,23 @@ interface AiWritePayload {
   body: string;
   image_caption: string;
   suggested_image_prompt: string;
+  headlineOptions: string[];
 }
 
 type ProviderAttemptResult =
-  | { ok: true; data: AiWritePayload; modelUsed: string }
-  | { ok: false; status: number; error: string };
+  | {
+      ok: true;
+      data: AiWritePayload;
+      modelUsed: string;
+      truncated: boolean;
+      parseRecovered: boolean;
+    }
+  | {
+      ok: false;
+      status: number;
+      error: string;
+      quotaExhausted?: boolean;
+    };
 
 interface OpenRouterContentPart {
   type?: string;
@@ -54,6 +71,7 @@ interface OpenRouterResponse {
 interface CloudflareResultObject {
   response?: string | Record<string, unknown> | null;
   choices?: Array<{
+    finish_reason?: string | null;
     message?: OpenRouterMessage;
   }>;
   result?: {
@@ -71,8 +89,23 @@ interface CloudflareTextResponse {
   }>;
 }
 
-const DEFAULT_CLOUDFLARE_TEXT_MODEL = '@cf/meta/llama-4-scout-17b-16e-instruct';
+interface CandidateStep {
+  provider: 'cloudflare' | 'openrouter';
+  model: string;
+}
+
+const DEFAULT_CLOUDFLARE_BURMESE_MODEL = '@cf/aisingapore/gemma-sea-lion-v4-27b-it';
+const DEFAULT_CLOUDFLARE_FAST_MODEL = '@cf/google/gemma-4-26b-a4b-it';
+const DEFAULT_OPENROUTER_FREE_MODELS = [
+  'google/gemma-4-26b-a4b-it:free',
+  'google/gemma-4-31b-it:free',
+];
 const DEFAULT_CLOUDFLARE_MAX_TOKENS = 3000;
+
+const LEGACY_CLOUDFLARE_MODELS = new Set([
+  '@cf/meta/llama-3.2-1b-instruct',
+  '@cf/meta/llama-4-scout-17b-16e-instruct',
+]);
 
 const MAX_LEN = {
   notes: 4000,
@@ -82,6 +115,8 @@ const MAX_LEN = {
   imageCaption: 800,
   imagePrompt: 800,
 } as const;
+
+const MYANMAR_DIGITS = '၀၁၂၃၄၅၆၇၈၉';
 
 function parsePositiveInt(
   raw: string | undefined,
@@ -207,11 +242,72 @@ function asString(value: unknown, maxLen: number): string {
 function isValidAction(value: string): value is AiWriteAction {
   return (
     value === 'draft' ||
+    value === 'headlines' ||
+    value === 'proofread' ||
     value === 'polish' ||
     value === 'shorten' ||
     value === 'cartoon_caption' ||
+    value === 'article_to_cartoon' ||
     value === 'quote'
   );
+}
+
+function isValidPreset(value: string): value is AiModelPreset {
+  return (
+    value === 'auto_burmese' ||
+    value === 'cf_fast' ||
+    value === 'openrouter_free'
+  );
+}
+
+function cleanBurmeseText(input: string, preserveNewlines: boolean): string {
+  let out = input
+    .normalize('NFC')
+    .replace(/[\u200B\uFEFF\uFFFD]/g, '')
+    .replace(/[«»]/g, '')
+    .replace(/[ \t]+([။၊])/g, '$1');
+
+  if (preserveNewlines) {
+    out = out
+      .replace(/\r\n/g, '\n')
+      .split('\n')
+      .map((line) => line.replace(/[ \t]{2,}/g, ' ').trim())
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n');
+  } else {
+    out = out.replace(/\s+/g, ' ');
+  }
+
+  return out.trim();
+}
+
+function sanitizePayload(payload: AiWritePayload): AiWritePayload {
+  const headlineOptions = Array.from(
+    new Set(
+      payload.headlineOptions
+        .map((opt) => cleanBurmeseText(opt, false).slice(0, MAX_LEN.headline))
+        .filter(Boolean),
+    ),
+  ).slice(0, 5);
+
+  return {
+    headline: cleanBurmeseText(payload.headline, false).slice(0, MAX_LEN.headline),
+    subheadline: cleanBurmeseText(payload.subheadline, false).slice(
+      0,
+      MAX_LEN.subheadline,
+    ),
+    body: cleanBurmeseText(payload.body, true).slice(0, MAX_LEN.body),
+    image_caption: cleanBurmeseText(payload.image_caption, false).slice(
+      0,
+      MAX_LEN.imageCaption,
+    ),
+    suggested_image_prompt: payload.suggested_image_prompt
+      .replace(/[\u200B\uFEFF\uFFFD]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, MAX_LEN.imagePrompt),
+    headlineOptions,
+  };
 }
 
 function extractOpenAiMessageText(message?: OpenRouterMessage): string {
@@ -227,36 +323,47 @@ function extractOpenAiMessageText(message?: OpenRouterMessage): string {
   return '';
 }
 
-function extractCloudflareText(data: CloudflareTextResponse): string {
+function extractCloudflareText(data: CloudflareTextResponse): {
+  text: string;
+  finishReason: string;
+} {
   const result = data.result;
-  if (typeof result === 'string') return result.trim();
+  if (typeof result === 'string') {
+    return { text: result.trim(), finishReason: 'unknown' };
+  }
 
   if (result && typeof result === 'object') {
     if (typeof result.response === 'string' && result.response.trim()) {
-      return result.response.trim();
+      return { text: result.response.trim(), finishReason: 'unknown' };
     }
     if (result.response && typeof result.response === 'object') {
-      return JSON.stringify(result.response);
+      return { text: JSON.stringify(result.response), finishReason: 'unknown' };
     }
-    const fromChoice = extractOpenAiMessageText(result.choices?.[0]?.message);
-    if (fromChoice) return fromChoice;
+    const firstChoice = result.choices?.[0];
+    const fromChoice = extractOpenAiMessageText(firstChoice?.message);
+    if (fromChoice) {
+      return {
+        text: fromChoice,
+        finishReason: firstChoice?.finish_reason ?? 'unknown',
+      };
+    }
 
     const nestedResponse = result.result?.response;
     if (typeof nestedResponse === 'string' && nestedResponse.trim()) {
-      return nestedResponse.trim();
+      return { text: nestedResponse.trim(), finishReason: 'unknown' };
     }
     if (nestedResponse && typeof nestedResponse === 'object') {
-      return JSON.stringify(nestedResponse);
+      return { text: JSON.stringify(nestedResponse), finishReason: 'unknown' };
     }
     if (typeof result.output_text === 'string' && result.output_text.trim()) {
-      return result.output_text.trim();
+      return { text: result.output_text.trim(), finishReason: 'unknown' };
     }
   }
 
   if (typeof data.output_text === 'string' && data.output_text.trim()) {
-    return data.output_text.trim();
+    return { text: data.output_text.trim(), finishReason: 'unknown' };
   }
-  return '';
+  return { text: '', finishReason: 'unknown' };
 }
 
 function hasAnyContent(payload: AiWritePayload): boolean {
@@ -265,8 +372,29 @@ function hasAnyContent(payload: AiWritePayload): boolean {
       payload.subheadline ||
       payload.body ||
       payload.image_caption ||
-      payload.suggested_image_prompt,
+      payload.suggested_image_prompt ||
+      payload.headlineOptions.length > 0,
   );
+}
+
+function extractHeadlineOptionsArray(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((item) => (typeof item === 'string' ? item.trim() : ''))
+    .filter(Boolean)
+    .slice(0, 5);
+}
+
+function extractHeadlinesFromBody(body: string): string[] {
+  return body
+    .split('\n')
+    .map((line) =>
+      line
+        .replace(/^\s*(?:[0-9၀-၉]+[.)။၊\-]\s*|[-•*]\s*)/, '')
+        .trim(),
+    )
+    .filter((line) => line.length >= 4 && line.length <= 220)
+    .slice(0, 5);
 }
 
 function tryParseStrictJson(raw: string): AiWritePayload | null {
@@ -292,6 +420,7 @@ function tryParseStrictJson(raw: string): AiWritePayload | null {
         parsed.suggested_image_prompt,
         MAX_LEN.imagePrompt,
       ),
+      headlineOptions: extractHeadlineOptionsArray(parsed.headline_options),
     };
     return hasAnyContent(payload) ? payload : null;
   } catch {
@@ -349,7 +478,7 @@ function readJsonStringValue(input: string, startIndex: number): string {
 
 function extractPartialJsonField(
   text: string,
-  key: keyof AiWritePayload,
+  key: 'headline' | 'subheadline' | 'body' | 'image_caption' | 'suggested_image_prompt',
   maxLen: number,
 ): string {
   const pattern = new RegExp(`"${key}"\\s*:\\s*"`);
@@ -359,44 +488,155 @@ function extractPartialJsonField(
   return readJsonStringValue(text, valueStart).slice(0, maxLen);
 }
 
-function extractJsonObject(raw: string): AiWritePayload {
+function extractJsonObject(
+  raw: string,
+  action: AiWriteAction,
+): { payload: AiWritePayload; recovered: boolean } {
   const parsed = tryParseStrictJson(raw);
-  if (parsed) return parsed;
+  if (parsed) {
+    const cleaned = sanitizePayload(parsed);
+    if (
+      action === 'headlines' &&
+      cleaned.headlineOptions.length === 0 &&
+      cleaned.body
+    ) {
+      cleaned.headlineOptions = extractHeadlinesFromBody(cleaned.body);
+      if (!cleaned.headline && cleaned.headlineOptions[0]) {
+        cleaned.headline = cleaned.headlineOptions[0];
+      }
+    }
+    return { payload: cleaned, recovered: false };
+  }
 
-  const cleaned = raw
+  const stripped = raw
     .replace(/```json\s*/gi, '')
     .replace(/```\s*/g, '')
     .trim();
 
-  // Recover fields cleanly if the model truncated before closing the JSON object
   const partial: AiWritePayload = {
-    headline: extractPartialJsonField(cleaned, 'headline', MAX_LEN.headline),
+    headline: extractPartialJsonField(stripped, 'headline', MAX_LEN.headline),
     subheadline: extractPartialJsonField(
-      cleaned,
+      stripped,
       'subheadline',
       MAX_LEN.subheadline,
     ),
-    body: extractPartialJsonField(cleaned, 'body', MAX_LEN.body),
+    body: extractPartialJsonField(stripped, 'body', MAX_LEN.body),
     image_caption: extractPartialJsonField(
-      cleaned,
+      stripped,
       'image_caption',
       MAX_LEN.imageCaption,
     ),
     suggested_image_prompt: extractPartialJsonField(
-      cleaned,
+      stripped,
       'suggested_image_prompt',
       MAX_LEN.imagePrompt,
     ),
+    headlineOptions: [],
   };
-  if (hasAnyContent(partial)) return partial;
 
-  return {
+  if (hasAnyContent(partial)) {
+    const cleaned = sanitizePayload(partial);
+    if (action === 'headlines' && cleaned.body) {
+      cleaned.headlineOptions = extractHeadlinesFromBody(cleaned.body);
+      if (!cleaned.headline && cleaned.headlineOptions[0]) {
+        cleaned.headline = cleaned.headlineOptions[0];
+      }
+    }
+    return { payload: cleaned, recovered: true };
+  }
+
+  const fallbackPayload = sanitizePayload({
     headline: '',
     subheadline: '',
-    body: cleaned.slice(0, MAX_LEN.body),
+    body: stripped.slice(0, MAX_LEN.body),
     image_caption: '',
     suggested_image_prompt: '',
-  };
+    headlineOptions:
+      action === 'headlines' ? extractHeadlinesFromBody(stripped) : [],
+  });
+  return { payload: fallbackPayload, recovered: true };
+}
+
+function toAsciiDigits(text: string): string {
+  return text.replace(/[၀-၉]/g, (ch) => {
+    const idx = MYANMAR_DIGITS.indexOf(ch);
+    return idx >= 0 ? String(idx) : ch;
+  });
+}
+
+function extractNumbers(text: string): string[] {
+  const ascii = toAsciiDigits(text);
+  const matches = ascii.match(/\d+(?:[.,]\d+)*/g) ?? [];
+  return matches.map((m) => m.replace(/,/g, ''));
+}
+
+function looksLikeZawgyi(text: string): boolean {
+  const zawgyiPattern =
+    /(?:^|[\s,၊။(\[])\u1031[\u1000-\u1021]|\u1033|\u1034|[\u1060-\u1064\u1066-\u1069\u1070-\u1074\u107B-\u1081\u1085-\u1089]/;
+  return zawgyiPattern.test(text);
+}
+
+function hasForeignScriptArtifacts(text: string): boolean {
+  return /[\u0400-\u04FF\u0E00-\u0E7F\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF\u0600-\u06FF\u0900-\u097F]/.test(
+    text,
+  );
+}
+
+function buildQualityWarnings(
+  action: AiWriteAction,
+  sourceText: string,
+  payload: AiWritePayload,
+  truncated: boolean,
+  parseRecovered: boolean,
+): string[] {
+  const warnings: string[] = [];
+  const combinedBurmese = [
+    payload.headline,
+    payload.subheadline,
+    payload.body,
+    payload.image_caption,
+    ...payload.headlineOptions,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  if (truncated || parseRecovered) {
+    warnings.push(
+      'AI အဖြေတစ်ဝက် ပြတ်တောက်သွားနိုင်သဖြင့် အဆုံးပိုင်း စာသားကို ပြန်စစ်ပေးပါ။',
+    );
+  }
+
+  if (looksLikeZawgyi(combinedBurmese)) {
+    warnings.push(
+      'Zawgyi သင်္ကေတနှင့် တူသော စာလုံးအချို့ တွေ့ရပါသည် — Unicode အမှန်အကန် ပြန်စစ်ပါ။',
+    );
+  }
+
+  if (hasForeignScriptArtifacts(combinedBurmese)) {
+    warnings.push(
+      'မြန်မာစာကြားတွင် မဆိုင်သော ဘာသာခြား အက္ခရာအချို့ ပါဝင်နေနိုင်သဖြင့် စစ်ဆေးပါ။',
+    );
+  }
+
+  if (
+    action === 'draft' ||
+    action === 'proofread' ||
+    action === 'polish' ||
+    action === 'shorten'
+  ) {
+    const sourceNums = new Set(extractNumbers(sourceText));
+    const outputNums = Array.from(new Set(extractNumbers(combinedBurmese)));
+    const unseen = outputNums.filter(
+      (num) => num.replace(/\./g, '').length >= 2 && !sourceNums.has(num),
+    );
+    if (unseen.length > 0) {
+      warnings.push(
+        `မူရင်းမှတ်စုထဲ မပါသော ဂဏန်းများ (${unseen.slice(0, 6).join(', ')}) တွေ့ရပါသည် — အမှန်အကန် ဟုတ်/မဟုတ် အတည်ပြုပါ။`,
+      );
+    }
+  }
+
+  return warnings;
 }
 
 function buildInstruction(
@@ -408,12 +648,14 @@ function buildInstruction(
   currentBody: string,
 ): { system: string; user: string } {
   const system = [
-    'သင်သည် "သာလိကာ သတင်းစဉ်" (Thalikar Daily) မြန်မာသတင်းစာ၏ အယ်ဒီတာအကူဖြစ်သည်။',
-    'မြန်မာ Unicode ဖြင့် သဘာဝကျကျ၊ ရှင်းလင်းစွာနှင့် ပြည့်စုံစွာ ရေးပါ။ မေးခွန်းကို ပြန်မကူးပါနှင့်။ ထပ်ခါထပ်ခါ မရေးပါနှင့်။ Zawgyi မသုံးပါနှင့်။',
-    'အယ်ဒီတာ မပေးထားသော ရက်စွဲ၊ ဂဏန်း၊ ဈေးနှုန်းနှင့် လူအမည်များကို မခန့်မှန်း မထည့်သွင်းပါနှင့်။',
-    'Respond with ONLY a valid, complete JSON object containing these exact 5 string keys:',
-    '{"headline":"","subheadline":"","body":"","image_caption":"","suggested_image_prompt":""}',
-    'Keep sentences complete and close the JSON object properly. No markdown fences and no extra commentary.',
+    'သင်သည် "သာလိကာ သတင်းစဉ်" (Thalikar Daily) မြန်မာနေ့စဉ်သတင်းစာ၏ ဝါရင့်အယ်ဒီတာအကူဖြစ်သည်။',
+    'မြန်မာ Unicode စစ်စစ်ဖြင့်သာ သဘာဝကျကျ၊ တိကျသေသပ်စွာ ရေးပါ။ Zawgyi လုံးဝမသုံးပါနှင့်။ « » ကဲ့သို့ ထူးဆန်းသော သင်္ကေတများ မထည့်ပါနှင့်။',
+    'အယ်ဒီတာ မပေးထားသော ရက်စွဲ၊ ဂဏန်း၊ ဈေးနှုန်း၊ နေရာ၊ လူအမည်နှင့် အဖြစ်အပျက်များကို လုံးဝ မခန့်မှန်း မတီထွင်ပါနှင့်။',
+    'နမူနာပုံစံ (Format example only — ဤအချက်အလက်ကို ပြန်မကူးပါနှင့်):',
+    '{"headline":"ရပ်ကွက်စာကြည့်တိုက်တွင် စနေနေ့တိုင်း စာဖတ်ဝိုင်း ပြုလုပ်မည်","subheadline":"လူငယ်များနှင့် စာပေဝါသနာရှင်များ အခမဲ့ တက်ရောက်နိုင်","body":"ရပ်ကွက်စာကြည့်တိုက်အနေဖြင့် လူငယ်များ စာဖတ်အလေ့အထ တိုးပွားစေရန် အပတ်စဉ် စနေနေ့တိုင်း စာဖတ်ဝိုင်း ပြုလုပ်သွားမည်ဖြစ်ကြောင်း သိရသည်။\\n\\nတက်ရောက်လိုသူများအနေဖြင့် သက်ဆိုင်ရာ စာကြည့်တိုက်တွင် ကြိုတင်စာရင်းပေးသွင်းနိုင်ကြောင်း တာဝန်ရှိသူက ပြောကြားသည်။","image_caption":"","suggested_image_prompt":"","headline_options":[]}',
+    'Respond with ONLY one valid, complete JSON object using these exact 6 keys:',
+    '{"headline":"","subheadline":"","body":"","image_caption":"","suggested_image_prompt":"","headline_options":[]}',
+    'No markdown fences, no chain-of-thought, and no extra commentary before or after the JSON.',
   ].join('\n');
 
   const contextBlock = [
@@ -430,23 +672,35 @@ function buildInstruction(
   switch (action) {
     case 'draft':
       task =
-        'Draft a complete, well-structured classic Burmese newspaper item based only on the notes above. Fill headline, concise subheadline, and body (2-4 complete paragraphs). Finish cleanly and close the JSON object.';
+        'Draft a complete, faithful classic Burmese newspaper article strictly using ONLY facts provided in the editor notes above. Fill headline, concise subheadline, and body (2-3 complete short paragraphs). Do not invent names, dates, places, or incidents.';
+      break;
+    case 'headlines':
+      task =
+        'Generate 3 catchy yet truthful Burmese newspaper headline options based on the provided notes or article. Put all 3 strings inside "headline_options", and set "headline" to the strongest option. Leave body empty unless helpful.';
+      break;
+    case 'proofread':
+      task =
+        'PROOFREAD ONLY: Fix clear Burmese spelling, Unicode ordering, and punctuation errors in current headline, subheadline, and body. Keep sentence structure, tone, paragraphs, and every single fact/number unchanged.';
       break;
     case 'polish':
       task =
-        'Proofread and polish the Burmese spelling, grammar, and newspaper tone of the current headline, subheadline, and body without changing facts or dropping paragraphs. Close the JSON object cleanly.';
+        'Proofread and polish the Burmese spelling, grammar, and classic newspaper tone of the current headline, subheadline, and body while preserving every factual detail, number, and paragraph.';
       break;
     case 'shorten':
       task =
-        'Shorten the current Burmese headline, subheadline, and body into concise mobile-friendly copy without losing core facts. Close the JSON object cleanly.';
+        'Shorten the current Burmese headline, subheadline, and body into crisp mobile-friendly newspaper copy without losing core facts.';
       break;
     case 'cartoon_caption':
       task =
-        'Create a tasteful humorous Burmese newspaper cartoon idea from the notes. Fill headline, short body, crisp image_caption, and an ENGLISH visual scene description (25-45 words, NO text, NO speech bubbles) in suggested_image_prompt.';
+        'Create a tasteful, humorous everyday-life Myanmar newspaper editorial cartoon idea from the notes (avoid foreign political symbols, flags, or military uniforms unless requested). Put the cartoon title in "headline", short punchy dialogue/context in "body", a crisp Burmese caption in "image_caption", and write a concrete ENGLISH visual scene description (30-55 words, authentic Myanmar cues like tea shop, longyi, htamein, thanaka, plastic stools, brick shopfront when fitting, NO text, NO words, NO speech bubbles) in "suggested_image_prompt".';
+      break;
+    case 'article_to_cartoon':
+      task =
+        'Read the current article above and turn its main relatable theme into a gentle, witty Myanmar newspaper editorial cartoon concept. Put a punchy Burmese caption in "image_caption", an optional cartoon title in "headline", and a concrete ENGLISH visual scene description (30-55 words, everyday Myanmar visual setting, NO foreign flags/emblems/uniforms, NO text, NO speech bubbles) in "suggested_image_prompt". Keep body empty.';
       break;
     case 'quote':
       task =
-        'Suggest a thoughtful Burmese proverb or daily reflection for a newspaper quote box based on the notes. Fill headline (the quote), subheadline (e.g. မြန်မာဆိုရိုးစကား သို့မဟုတ် နေ့စဉ်မှတ်စု), and a short 2-sentence body.';
+        'Suggest a thoughtful Burmese proverb, traditional saying, or daily reflection suitable for a newspaper quote box based on the topic notes. Put the quote in "headline", attribution style (e.g. မြန်မာဆိုရိုးစကား သို့မဟုတ် နေ့စဉ်မှတ်စု — do not fabricate fake historical attributions) in "subheadline", and a short 2-sentence reflection in "body".';
       break;
   }
 
@@ -456,9 +710,91 @@ function buildInstruction(
   };
 }
 
-async function callOpenAiCompatible(
-  providerName: string,
-  endpoint: string,
+function getTemperatureForAction(action: AiWriteAction): number {
+  switch (action) {
+    case 'proofread':
+      return 0.1;
+    case 'polish':
+    case 'shorten':
+      return 0.2;
+    case 'draft':
+    case 'article_to_cartoon':
+      return 0.25;
+    case 'headlines':
+      return 0.45;
+    case 'cartoon_caption':
+    case 'quote':
+      return 0.55;
+  }
+}
+
+function isFreeOpenRouterModel(model: string): boolean {
+  return model.trim().endsWith(':free');
+}
+
+function buildCandidatePlan(
+  preset: AiModelPreset,
+  hasCloudflare: boolean,
+  openRouterKey: string,
+  envCfTextModel: string,
+  envCfBurmeseModel: string,
+  envCfFastModel: string,
+  envOpenRouterModel: string,
+): { steps: CandidateStep[]; configWarnings: string[] } {
+  const configWarnings: string[] = [];
+  const burmeseCf = envCfBurmeseModel || DEFAULT_CLOUDFLARE_BURMESE_MODEL;
+  const fastCf = envCfFastModel || DEFAULT_CLOUDFLARE_FAST_MODEL;
+
+  const cfModels: string[] = [];
+  if (hasCloudflare) {
+    const validCustomText =
+      envCfTextModel && !LEGACY_CLOUDFLARE_MODELS.has(envCfTextModel)
+        ? envCfTextModel
+        : '';
+
+    if (preset === 'cf_fast') {
+      cfModels.push(fastCf, burmeseCf);
+      if (validCustomText) cfModels.push(validCustomText);
+    } else if (preset === 'openrouter_free') {
+      cfModels.push(fastCf, burmeseCf);
+    } else {
+      if (validCustomText) {
+        cfModels.push(validCustomText);
+      }
+      cfModels.push(burmeseCf, fastCf);
+    }
+  }
+
+  const orModels: string[] = [];
+  if (openRouterKey) {
+    if (envOpenRouterModel) {
+      if (isFreeOpenRouterModel(envOpenRouterModel)) {
+        orModels.push(envOpenRouterModel);
+      } else {
+        configWarnings.push(
+          `OPENROUTER_MODEL (${envOpenRouterModel}) သည် :free မဟုတ်သဖြင့် ငွေမဖြတ်စေရန် ကျော်သွားပြီး :free model ကိုသာ သုံးထားပါသည်။`,
+        );
+      }
+    }
+    orModels.push(...DEFAULT_OPENROUTER_FREE_MODELS);
+  }
+
+  const uniqueCf = Array.from(new Set(cfModels));
+  const uniqueOr = Array.from(new Set(orModels)).filter(isFreeOpenRouterModel);
+
+  const steps: CandidateStep[] = [];
+  if (preset === 'openrouter_free') {
+    uniqueOr.forEach((model) => steps.push({ provider: 'openrouter', model }));
+    uniqueCf.forEach((model) => steps.push({ provider: 'cloudflare', model }));
+  } else {
+    uniqueCf.forEach((model) => steps.push({ provider: 'cloudflare', model }));
+    uniqueOr.forEach((model) => steps.push({ provider: 'openrouter', model }));
+  }
+
+  return { steps, configWarnings };
+}
+
+async function callOpenRouterFree(
   apiKey: string,
   model: string,
   system: string,
@@ -466,27 +802,52 @@ async function callOpenAiCompatible(
   temperature: number,
   maxTokens: number,
   timeoutMs: number,
-  extraHeaders?: Record<string, string>,
+  origin: string,
+  action: AiWriteAction,
 ): Promise<ProviderAttemptResult> {
-  try {
-    const res = await fetch(endpoint, {
+  if (!isFreeOpenRouterModel(model)) {
+    return {
+      ok: false,
+      status: 400,
+      error: `OpenRouter paid model (${model}) ကို ငွေမဖြတ်စေရန် ပိတ်ထားပါသည်။`,
+    };
+  }
+
+  const makeRequest = async (includeReasoningOff: boolean) => {
+    const bodyObj: Record<string, unknown> = {
+      model,
+      temperature,
+      max_tokens: maxTokens,
+      messages: [
+        { role: 'system', content: system },
+        { role: 'user', content: user },
+      ],
+    };
+    if (includeReasoningOff) {
+      bodyObj.reasoning = { enabled: false };
+    }
+
+    return fetch('https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${apiKey}`,
         'Content-Type': 'application/json',
-        ...(extraHeaders ?? {}),
+        'HTTP-Referer': origin,
+        'X-Title': 'Thalikar Daily CMS',
       },
-      body: JSON.stringify({
-        model,
-        temperature,
-        max_tokens: maxTokens,
-        messages: [
-          { role: 'system', content: system },
-          { role: 'user', content: user },
-        ],
-      }),
+      body: JSON.stringify(bodyObj),
       signal: AbortSignal.timeout(timeoutMs),
     });
+  };
+
+  try {
+    let res = await makeRequest(true);
+    if (!res.ok && res.status === 400) {
+      const errPreview = await res.clone().text();
+      if (/reasoning|unknown|unsupported|invalid/i.test(errPreview)) {
+        res = await makeRequest(false);
+      }
+    }
 
     if (!res.ok) {
       const errText = await res.text();
@@ -494,14 +855,16 @@ async function callOpenAiCompatible(
         return {
           ok: false,
           status: 429,
-          error: `${providerName} အခမဲ့ limit ခေတ္တပြည့်နေပါသည်။`,
+          error: `OpenRouter (${model}) နေ့စဉ် အခမဲ့ limit ပြည့်နေပါသည်။`,
+          quotaExhausted: true,
         };
       }
       if (res.status === 401) {
         return {
           ok: false,
           status: 502,
-          error: `${providerName} API Key မမှန်ကန်ပါ — Vercel Settings တွင် ပြန်စစ်ပါ။`,
+          error:
+            'OPENROUTER_API_KEY မမှန်ကန်ပါ — Vercel Settings တွင် ပြန်စစ်ပါ။',
         };
       }
       let detail = '';
@@ -514,7 +877,7 @@ async function callOpenAiCompatible(
       return {
         ok: false,
         status: 502,
-        error: `${providerName} error (${res.status})${detail ? `: ${detail}` : ''}`,
+        error: `OpenRouter (${model}) error (${res.status})${detail ? `: ${detail}` : ''}`,
       };
     }
 
@@ -537,33 +900,34 @@ async function callOpenAiCompatible(
       if (recovered) {
         return {
           ok: true,
-          data: recovered,
-          modelUsed: usedModel,
+          data: sanitizePayload(recovered),
+          modelUsed: `openrouter:${usedModel}`,
+          truncated: finishReason === 'length',
+          parseRecovered: true,
         };
       }
       return {
         ok: false,
         status: 502,
-        error:
-          reasoningText && finishReason === 'length'
-            ? `${providerName} (${usedModel}) သည် reasoning ထဲ Token ကုန်သွားပါသည်။`
-            : `${providerName} (${usedModel}) မှ စာသားအလွတ် ပြန်ပို့လာပါသည် (finish: ${finishReason})။`,
+        error: `OpenRouter (${usedModel}) မှ စာသားအလွတ် ပြန်ပို့လာပါသည် (finish: ${finishReason})။`,
       };
     }
 
-    const parsed = extractJsonObject(content);
-    if (!hasAnyContent(parsed)) {
+    const { payload, recovered } = extractJsonObject(content, action);
+    if (!hasAnyContent(payload)) {
       return {
         ok: false,
         status: 502,
-        error: `${providerName} (${usedModel}) မှ အကွက်အလွတ် JSON ပြန်ပို့လာပါသည်။`,
+        error: `OpenRouter (${usedModel}) မှ အကွက်အလွတ် JSON ပြန်ပို့လာပါသည်။`,
       };
     }
 
     return {
       ok: true,
-      data: parsed,
-      modelUsed: usedModel,
+      data: payload,
+      modelUsed: `openrouter:${usedModel}`,
+      truncated: finishReason === 'length',
+      parseRecovered: recovered,
     };
   } catch (err: unknown) {
     return {
@@ -571,8 +935,8 @@ async function callOpenAiCompatible(
       status: 504,
       error:
         err instanceof Error && err.name === 'TimeoutError'
-          ? `${providerName} အဖြေစောင့်ချိန် ကျော်လွန်သွားပါသည်။`
-          : `${providerName} နှင့် ချိတ်ဆက်၍မရပါ။`,
+          ? `OpenRouter (${model}) အဖြေစောင့်ချိန် ကျော်လွန်သွားပါသည်။`
+          : `OpenRouter (${model}) နှင့် ချိတ်ဆက်၍မရပါ။`,
     };
   }
 }
@@ -586,6 +950,7 @@ async function callCloudflareText(
   temperature: number,
   maxTokens: number,
   timeoutMs: number,
+  action: AiWriteAction,
 ): Promise<ProviderAttemptResult> {
   const endpoint = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${model.trim()}`;
 
@@ -611,15 +976,16 @@ async function callCloudflareText(
       const errText = await res.text();
       if (
         res.status === 429 ||
-        /quota|limit|exceed|resource exhausted|billing|too many requests/i.test(
+        /quota|daily free allocation|neurons.*exceed|rate limit|too many requests/i.test(
           errText,
         )
       ) {
         return {
           ok: false,
           status: 429,
+          quotaExhausted: true,
           error:
-            'ယနေ့အတွက် Cloudflare Workers AI အခမဲ့အသုံးပြုခွင့် ပြည့်သွားနိုင်ပါသည် (00:00 UTC တွင် ပြန်ပွင့်ပါမည်)။',
+            'ယနေ့အတွက် Cloudflare Workers Free အခမဲ့ limit ပြည့်သွားနိုင်ပါသည် (00:00 UTC တွင် ပြန်ပွင့်ပါမည်)။',
         };
       }
       if (res.status === 401 || res.status === 403) {
@@ -627,7 +993,7 @@ async function callCloudflareText(
           ok: false,
           status: 502,
           error:
-            'CLOUDFLARE_API_TOKEN (သို့) CLOUDFLARE_ACCOUNT_ID ခွင့်ပြုချက် မမှန်ကန်ပါ — Vercel Settings တွင် ပြန်စစ်ပါ။',
+            'CLOUDFLARE_API_TOKEN (သို့) ACCOUNT_ID ခွင့်ပြုချက် မမှန်ကန်ပါ — Vercel Settings တွင် ပြန်စစ်ပါ။',
         };
       }
       let detail = '';
@@ -640,7 +1006,7 @@ async function callCloudflareText(
       return {
         ok: false,
         status: 502,
-        error: `Cloudflare AI error (${res.status})${detail ? `: ${detail}` : ''}`,
+        error: `Cloudflare (${model}) error (${res.status})${detail ? `: ${detail}` : ''}`,
       };
     }
 
@@ -650,11 +1016,11 @@ async function callCloudflareText(
       return {
         ok: false,
         status: 502,
-        error: `Cloudflare AI error: ${detail}`,
+        error: `Cloudflare (${model}) error: ${detail}`,
       };
     }
 
-    const text = extractCloudflareText(data);
+    const { text, finishReason } = extractCloudflareText(data);
     if (!text) {
       return {
         ok: false,
@@ -663,8 +1029,8 @@ async function callCloudflareText(
       };
     }
 
-    const parsed = extractJsonObject(text);
-    if (!hasAnyContent(parsed)) {
+    const { payload, recovered } = extractJsonObject(text, action);
+    if (!hasAnyContent(payload)) {
       return {
         ok: false,
         status: 502,
@@ -674,8 +1040,10 @@ async function callCloudflareText(
 
     return {
       ok: true,
-      data: parsed,
+      data: payload,
       modelUsed: `cloudflare:${model}`,
+      truncated: finishReason === 'length',
+      parseRecovered: recovered,
     };
   } catch (err: unknown) {
     return {
@@ -683,8 +1051,8 @@ async function callCloudflareText(
       status: 504,
       error:
         err instanceof Error && err.name === 'TimeoutError'
-          ? 'Cloudflare AI အဖြေစောင့်ချိန် ကျော်လွန်သွားပါသည်။'
-          : 'Cloudflare Workers AI နှင့် ချိတ်ဆက်၍မရပါ။',
+          ? `Cloudflare (${model}) အဖြေစောင့်ချိန် ကျော်လွန်သွားပါသည်။`
+          : `Cloudflare (${model}) နှင့် ချိတ်ဆက်၍မရပါ။`,
     };
   }
 }
@@ -701,27 +1069,25 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     return res.status(auth.status).json({ error: auth.error });
   }
 
-  const groqKey = process.env.GROQ_API_KEY?.trim() ?? '';
-  const groqModel = process.env.GROQ_MODEL?.trim() ?? '';
   const cfAccountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim() ?? '';
   const cfApiToken = process.env.CLOUDFLARE_API_TOKEN?.trim() ?? '';
-  const cfTextModel =
-    process.env.CLOUDFLARE_TEXT_MODEL?.trim() || DEFAULT_CLOUDFLARE_TEXT_MODEL;
+  const cfTextModel = process.env.CLOUDFLARE_TEXT_MODEL?.trim() ?? '';
+  const cfBurmeseModel = process.env.CLOUDFLARE_BURMESE_MODEL?.trim() ?? '';
+  const cfFastModel = process.env.CLOUDFLARE_FAST_MODEL?.trim() ?? '';
   const cfMaxTokens = parsePositiveInt(
     process.env.CLOUDFLARE_MAX_TOKENS,
     DEFAULT_CLOUDFLARE_MAX_TOKENS,
-    500,
+    600,
     6000,
   );
   const openRouterKey = process.env.OPENROUTER_API_KEY?.trim() ?? '';
   const openRouterModel = process.env.OPENROUTER_MODEL?.trim() ?? '';
+  const hasCloudflare = Boolean(cfAccountId && cfApiToken);
 
-  const hasCloudflareText = Boolean(cfAccountId && cfApiToken);
-
-  if (!groqKey && !hasCloudflareText && !openRouterKey) {
+  if (!hasCloudflare && !openRouterKey) {
     return res.status(500).json({
       error:
-        'Vercel Environment Variables ထဲတွင် CLOUDFLARE_ACCOUNT_ID နှင့် CLOUDFLARE_API_TOKEN (သို့) GROQ_API_KEY / OPENROUTER_API_KEY ထည့်ပေးပါ။',
+        'Vercel Environment Variables ထဲတွင် CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN သို့မဟုတ် OPENROUTER_API_KEY ထည့်ပေးပါ။',
     });
   }
 
@@ -733,6 +1099,11 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       .json({ error: 'AI လုပ်ဆောင်ချက် အမျိုးအစား မမှန်ကန်ပါ။' });
   }
 
+  const rawPreset = asString(body.modelPreset, 40) || 'auto_burmese';
+  const modelPreset: AiModelPreset = isValidPreset(rawPreset)
+    ? rawPreset
+    : 'auto_burmese';
+
   const notes = asString(body.notes, MAX_LEN.notes);
   const layoutType = asString(body.layoutType, 40);
   const currentHeadline = asString(body.currentHeadline, MAX_LEN.headline);
@@ -741,6 +1112,27 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     MAX_LEN.subheadline,
   );
   const currentBody = asString(body.currentBody, MAX_LEN.body);
+
+  if (rawAction === 'draft' && notes.length < 15) {
+    return res.status(400).json({
+      error:
+        'သတင်းမူကြမ်း စိတ်ကူးယဉ် မထွက်စေရန် အနည်းဆုံး အချက်အလက် ၂–၃ ချက် (ဘယ်သူ၊ ဘယ်နေရာ၊ ဘယ်အချိန်၊ ဘာဖြစ်ပျက်) စာလုံး ၁၅ လုံးနှင့်အထက် ထည့်ပေးပါ။',
+    });
+  }
+
+  if (
+    (rawAction === 'proofread' ||
+      rawAction === 'polish' ||
+      rawAction === 'shorten' ||
+      rawAction === 'article_to_cartoon') &&
+    !currentHeadline &&
+    !currentBody
+  ) {
+    return res.status(400).json({
+      error:
+        'လက်ရှိ ခေါင်းစီး (သို့မဟုတ်) စာကိုယ် တစ်ခုခု အရင်ရိုက်ထည့်ပေးပါ။',
+    });
+  }
 
   if (!notes && !currentHeadline && !currentBody) {
     return res.status(400).json({
@@ -757,104 +1149,99 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     currentSubheadline,
     currentBody,
   );
-  const temperature =
-    rawAction === 'polish' || rawAction === 'shorten' ? 0.2 : 0.4;
+  const temperature = getTemperatureForAction(rawAction);
   const origin =
     getHeader(req.headers, 'origin') || 'https://thalikar-daily.vercel.app';
+  const sourceText = [notes, currentHeadline, currentSubheadline, currentBody]
+    .filter(Boolean)
+    .join('\n');
+
+  const { steps, configWarnings } = buildCandidatePlan(
+    modelPreset,
+    hasCloudflare,
+    openRouterKey,
+    cfTextModel,
+    cfBurmeseModel,
+    cfFastModel,
+    openRouterModel,
+  );
 
   const totalDeadline = Date.now() + 50000;
   const errors: string[] = [];
   let lastStatus = 502;
+  let cfQuotaExhausted = false;
 
-  // 1) Groq (optional — fastest if configured later)
-  if (groqKey) {
-    if (!groqModel) {
-      errors.push('GROQ_MODEL မထည့်ရသေးပါ (Groq Console မှ model ID ထည့်ပါ)။');
-    } else {
-      const remaining = totalDeadline - Date.now();
-      if (remaining >= 5000) {
-        const result = await callOpenAiCompatible(
-          'Groq',
-          'https://api.groq.com/openai/v1/chat/completions',
-          groqKey,
-          groqModel,
-          system,
-          user,
-          temperature,
-          3000,
-          Math.min(20000, remaining),
+  for (let i = 0; i < steps.length; i += 1) {
+    const step = steps[i];
+    if (step.provider === 'cloudflare' && cfQuotaExhausted) continue;
+
+    const remaining = totalDeadline - Date.now();
+    if (remaining < 5000) break;
+
+    const timeoutMs =
+      step.provider === 'cloudflare'
+        ? Math.min(28000, remaining)
+        : Math.min(18000, remaining);
+
+    const result =
+      step.provider === 'cloudflare'
+        ? await callCloudflareText(
+            cfAccountId,
+            cfApiToken,
+            step.model,
+            system,
+            user,
+            temperature,
+            cfMaxTokens,
+            timeoutMs,
+            rawAction,
+          )
+        : await callOpenRouterFree(
+            openRouterKey,
+            step.model,
+            system,
+            user,
+            temperature,
+            3000,
+            timeoutMs,
+            origin,
+            rawAction,
+          );
+
+    if (result.ok) {
+      const warnings = [
+        ...configWarnings,
+        ...buildQualityWarnings(
+          rawAction,
+          sourceText,
+          result.data,
+          result.truncated,
+          result.parseRecovered,
+        ),
+      ];
+      if (i > 0) {
+        warnings.push(
+          `အရန် အခမဲ့ Model (${result.modelUsed}) သို့ အလိုအလျောက် ပြောင်းလဲထုတ်ပေးထားပါသည်။`,
         );
-        if (result.ok) {
-          return res.status(200).json({
-            ...result.data,
-            modelUsed: result.modelUsed,
-          });
-        }
-        lastStatus = result.status;
-        errors.push(result.error);
       }
-    }
-  }
 
-  // 2) Cloudflare Workers AI (primary free provider)
-  if (hasCloudflareText) {
-    const remaining = totalDeadline - Date.now();
-    if (remaining >= 5000) {
-      const result = await callCloudflareText(
-        cfAccountId,
-        cfApiToken,
-        cfTextModel,
-        system,
-        user,
-        temperature,
-        cfMaxTokens,
-        Math.min(35000, remaining),
-      );
-      if (result.ok) {
-        return res.status(200).json({
-          ...result.data,
-          modelUsed: result.modelUsed,
-        });
-      }
-      lastStatus = result.status;
-      errors.push(result.error);
+      return res.status(200).json({
+        ...result.data,
+        modelUsed: result.modelUsed,
+        warnings,
+      });
     }
-  }
 
-  // 3) OpenRouter (backup fallback)
-  if (openRouterKey) {
-    const model = openRouterModel || 'openrouter/free';
-    const remaining = totalDeadline - Date.now();
-    if (remaining >= 5000) {
-      const result = await callOpenAiCompatible(
-        'OpenRouter',
-        'https://openrouter.ai/api/v1/chat/completions',
-        openRouterKey,
-        model,
-        system,
-        user,
-        temperature,
-        3000,
-        Math.min(12000, remaining),
-        {
-          'HTTP-Referer': origin,
-          'X-Title': 'Thalikar Daily CMS',
-        },
-      );
-      if (result.ok) {
-        return res.status(200).json({
-          ...result.data,
-          modelUsed: result.modelUsed,
-        });
-      }
-      lastStatus = result.status;
-      errors.push(result.error);
+    if (step.provider === 'cloudflare' && result.quotaExhausted) {
+      cfQuotaExhausted = true;
     }
+    lastStatus = result.status;
+    errors.push(result.error);
   }
 
   return res
     .status(lastStatus === 429 ? 429 : lastStatus === 504 ? 504 : 502)
     .json({
-      error: errors.join(' | ') || 'AI မှ အဖြေပြန်မရပါ။',
+      error: errors.join(' | ') || 'အခမဲ့ AI Model များမှ အဖြေပြန်မရပါ။',
     });
 }

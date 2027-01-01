@@ -2,12 +2,19 @@ import { supabase } from './supabase';
 
 export type AiWriteAction =
   | 'draft'
+  | 'headlines'
+  | 'proofread'
   | 'polish'
   | 'shorten'
   | 'cartoon_caption'
+  | 'article_to_cartoon'
   | 'quote';
 
+export type AiModelPreset = 'auto_burmese' | 'cf_fast' | 'openrouter_free';
+
 export type AiImageStyle = 'editorial_cartoon' | 'vintage_sketch' | 'woodcut';
+
+export type AiAspectRatio = '1:1' | '4:3' | '16:9';
 
 export interface AiWriteRequest {
   action: AiWriteAction;
@@ -16,6 +23,7 @@ export interface AiWriteRequest {
   currentHeadline: string;
   currentSubheadline: string;
   currentBody: string;
+  modelPreset?: AiModelPreset;
 }
 
 export interface AiWriteResult {
@@ -24,12 +32,16 @@ export interface AiWriteResult {
   body: string;
   image_caption: string;
   suggested_image_prompt: string;
+  headlineOptions?: string[];
+  warnings?: string[];
   modelUsed?: string;
 }
 
 export interface AiImageRequest {
   prompt: string;
   style: AiImageStyle;
+  aspectRatio?: AiAspectRatio;
+  skipTranslation?: boolean;
 }
 
 export interface AiImageResult {
@@ -37,6 +49,9 @@ export interface AiImageResult {
   mimeType: string;
   englishPromptUsed: string;
   translatedFromMyanmar: boolean;
+  modelUsed?: string;
+  translatorUsed?: string;
+  warnings?: string[];
 }
 
 async function getAccessToken(): Promise<string> {
